@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace TestFlow;
 
 /// <summary>Turns a node's stub settings into a connected queue and checked options.</summary>
