@@ -34,8 +34,6 @@ public static class MqStubSetup
         }
         if (rules.Count == 0) throw new InvalidOperationException("Stub (MQ): the reply sheet needs the columns Request (or Match) and Response, with at least one row");
 
-        var (cs, error) = AppConfig.GetAs400();
-        if (error != null) throw new InvalidOperationException("Stub (MQ): " + error);
         var options = new MqStubOptions
         {
             Rules = rules,
@@ -43,12 +41,8 @@ public static class MqStubSetup
             RequestCount = c.MqRequestCount,
             IdleSeconds = Math.Max(1, c.MqIdleSeconds),
             DelaySeconds = c.DelaySeconds,
-            KeyPath = (c.MqKeyPath ?? "").Trim(),
-            KeyLength = c.MqKeyLength,
             LogFolder = Abs(RunContext.Resolve(c.Folder))
         };
-        string lib = RunContext.Resolve(c.MqLibrary), request = RunContext.Resolve(c.MqRequestQueue), reply = RunContext.Resolve(c.MqReplyQueue);
-        var queue = await Task.Run(() => new As400DataQueue(cs, lib, request, reply));
-        return (queue, options);
+        return (new LocalFolderQueue(Abs(RunContext.Resolve(c.MqFolder))), options);
     }
 }

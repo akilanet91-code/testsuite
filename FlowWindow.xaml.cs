@@ -383,9 +383,7 @@ public partial class FlowWindow : Window
             simple.Visibility = a4 || isMq ? Visibility.Collapsed : Visibility.Visible;
             fileName.Visibility = isMq ? Visibility.Collapsed : Visibility.Visible;
         }
-        AddField(mq, "AS400 library of the data queues", st.MqLibrary, t => st.MqLibrary = t);
-        AddField(mq, "Request queue (the stub REMOVES messages from it: use a test queue)", st.MqRequestQueue, t => st.MqRequestQueue = t);
-        AddField(mq, "Reply queue", st.MqReplyQueue, t => st.MqReplyQueue = t);
+        AddPathField(mq, "Queue folder: requests are read from its sub folder request (the stub REMOVES them), replies are written to reply as <request file>.reply.xml", st.MqFolder, t => st.MqFolder = t, folder: true);
         AddPathField(mq, "Reply file (.xlsx): Name, Request, Match, Response, Copy, DelaySeconds (Request / Response: XML or a file name)", st.MqReplyFile, t => st.MqReplyFile = t, folder: false);
         AddField(mq, "Reply sheet name", st.MqReplySheet, t => st.MqReplySheet = t);
         mq.Children.Add(new TextBlock { Text = "Message encoding", Foreground = Res("Mu"), FontSize = 12, Margin = new Thickness(0, 10, 0, 4) });
@@ -394,8 +392,6 @@ public partial class FlowWindow : Window
         mq.Children.Add(mqEnc);
         AddField(mq, "Requests to wait for (0 = answer in the background until the run ends)", st.MqRequestCount.ToString(), t => { if (int.TryParse(t, out var v)) st.MqRequestCount = v; });
         AddField(mq, "Fail if no request for (seconds), when waiting for requests", st.MqIdleSeconds.ToString(), t => { if (int.TryParse(t, out var v)) st.MqIdleSeconds = v; });
-        AddField(mq, "Keyed reply queue only: request path used as the key, e.g. Header/CorrelId", st.MqKeyPath, t => st.MqKeyPath = t);
-        AddField(mq, "Keyed reply queue only: key length (KEYLEN)", st.MqKeyLength.ToString(), t => { if (int.TryParse(t, out var v)) st.MqKeyLength = v; });
         fmt.SelectionChanged += (_, _) => { ShowFormat(); Refresh(n); };
 
         AddField(simple, "Delimiter (Delimited only: comma / pipe / tab / semicolon / tilde / any text)", st.Delimiter, t => st.Delimiter = t);
@@ -568,7 +564,9 @@ public partial class FlowWindow : Window
         // the first receive shows a wrong queue name or missing authority at once: report that on this node
         if (await Task.WhenAny(task, Task.Delay(3000, ct)) == task) return (await task).Ok;
         mqListeners.Add((n, stop, task));
-        Log("INFO", $"Stub (MQ) listening on {n.Stub.MqLibrary}/{n.Stub.MqRequestQueue}, replies go to {n.Stub.MqReplyQueue}");
+        Log("INFO", queue is LocalFolderQueue lq
+            ? $"Stub (MQ) listening on folder {lq.RequestFolder}, replies go to {lq.ReplyFolder}"
+            : "Stub (MQ) listening");
         return true;
     }
 

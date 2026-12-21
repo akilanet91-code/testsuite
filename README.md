@@ -159,21 +159,14 @@ Add named connections next to the default one in `appsettings.json`, then name t
 - `TESTFLOW_DB_CONNECTION_<Name>` overrides one named connection (e.g. `TESTFLOW_DB_CONNECTION_Risk`).
 - Works in `DbQuery`, `DbCheckQuery` and the AS400 stub SELECT.
 
-## MQ stub: reply to requests on AS400 data queues
-Set a Stub service node's **File format** to `MQ reply (AS400 data queue)`. The stub receives XML requests from a data queue and
-sends back the XML reply you define, in place of the AS400 program.
+## MQ stub: reply to XML requests (local folder, no AS400 / ODBC)
+Set a Stub service node's **File format** to `MQ reply (AS400 data queue)` and pick a **queue folder** (default `Samples\MqLocal`).
+The stub stands in for the AS400 program: it watches the sub folder `request`; every file dropped there (the caller writes it, or you copy one in by hand,
+e.g. `Samples\MqLocal\sample_request.xml`) is read, removed, matched against the reply sheet and answered by
+`reply\<request file name>.reply.xml` (written complete, under a temporary name first). Oldest file first. No AS400, ODBC driver,
+connection string or `System.Data.Odbc` is used.
 
-Needs on the test PC: **IBM i Access ODBC Driver** (IBM i Access Client Solutions, Windows Application Package) and the NuGet
-package `System.Data.Odbc` 8.0.1 (copy it to `LocalPackages` for an offline build). The IBM i needs the SQL services
-`QSYS2.RECEIVE_DATA_QUEUE` and `QSYS2.SEND_DATA_QUEUE_BINARY`; the user needs authority to the library and both queues.
-
-`appsettings.json` (or the environment variable `TESTFLOW_AS400_CONNECTION`, which keeps the password out of the file):
-```json
-"As400": { "ConnectionString": "Driver={IBM i Access ODBC Driver};System=MYAS400;Uid=TESTUSER;Pwd=***" }
-```
-
-**Receiving removes the message.** Point the stub at test queues. If the real program reads the same request queue, each of
-them gets only some of the messages. Old messages already on the queue are answered too.
+**Receiving removes the request file.** Old files already in `request` are answered too.
 
 Reply sheet (`Replies`); samples: `Samples\\MqReplies_EAI.xlsx` (EAI `SvcRq` / `SvcRs`) and `MqReplies_Sample.xlsx`.
 The first matching row wins.

@@ -35,16 +35,12 @@ public class StubConfig
     public bool ExplicitDecimalPoint { get; set; }        // false = implied decimal point: 9(18,3) is 18 digits with no '.' (AS400 style)
     public string SaveAs { get; set; } = "stubFile";      // saves the full path as {var:stubFile} for later nodes
     // MQ reply format (AS400 data queues, XML): see MqStubService
-    public string MqLibrary { get; set; } = "";
-    public string MqRequestQueue { get; set; } = "";
-    public string MqReplyQueue { get; set; } = "";
+    public string MqFolder { get; set; } = @"Samples\MqLocal";             // queue folder: sub folders request (in) and reply (out)
     public string MqReplyFile { get; set; } = @"Samples\MqReplies_EAI.xlsx";
     public string MqReplySheet { get; set; } = "Replies";
     public string MqEncoding { get; set; } = "UTF-8";      // UTF-8 | ASCII | EBCDIC-037 | EBCDIC-500 | EBCDIC-1140
     public int MqRequestCount { get; set; } = 0;          // 0 = answer in the background until the run ends; N = node waits for N requests
     public int MqIdleSeconds { get; set; } = 60;
-    public string MqKeyPath { get; set; } = "";           // keyed reply queue only
-    public int MqKeyLength { get; set; } = 0;
 }
 
 public static class StubFileService

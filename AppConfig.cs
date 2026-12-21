@@ -48,29 +48,4 @@ public static class AppConfig
 
         return DbRouter.Route(sql, cs.Trim(), named);
     }
-
-    /// <summary>ODBC connection string of the IBM i (AS400) for the MQ stub: As400:ConnectionString, or TESTFLOW_AS400_CONNECTION.</summary>
-    public static (string ConnectionString, string? Error) GetAs400()
-    {
-        string cs = "";
-        var path = Path.Combine(AppContext.BaseDirectory, FileName);
-        try
-        {
-            if (File.Exists(path))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(path),
-                    new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("As400", out var a) && a.ValueKind == JsonValueKind.Object &&
-                    a.TryGetProperty("ConnectionString", out var v) && v.ValueKind == JsonValueKind.String)
-                    cs = v.GetString() ?? "";
-            }
-        }
-        catch (Exception ex) { return ("", $"{FileName} cannot be read: {ex.Message}"); }
-        var env = Environment.GetEnvironmentVariable("TESTFLOW_AS400_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(env)) cs = env.Trim();
-        return string.IsNullOrWhiteSpace(cs)
-            ? ("", $"No AS400 connection. Set As400:ConnectionString in {path} (or the TESTFLOW_AS400_CONNECTION environment variable)")
-            : (cs, null);
-    }
 }

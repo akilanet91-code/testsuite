@@ -16,7 +16,6 @@
     <PackageReference Include="ExcelDataReader" Version="3.7.0" />
     <PackageReference Include="Microsoft.ML" Version="3.0.1" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.2" />
-    <PackageReference Include="System.Data.Odbc" Version="8.0.1" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Samples\**" CopyToOutputDirectory="PreserveNewest" />
