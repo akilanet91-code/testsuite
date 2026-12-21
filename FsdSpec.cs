@@ -128,7 +128,7 @@ internal static class FsdSpec
     }
 
     /// <summary>YYYYMMDDHHMMSS -> yyyyMMddHHmmss (MM after HH means minutes).</summary>
-    static string ToNetFormat(string spec)
+    internal static string ToNetFormat(string spec)
     {
         var sb = new System.Text.StringBuilder(); bool seenH = false;
         for (int i = 0; i < spec.Length;)

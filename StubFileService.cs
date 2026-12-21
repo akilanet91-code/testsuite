@@ -39,6 +39,7 @@ public class StubConfig
     public string ApiPrefix { get; set; } = "http://localhost:8080/";         // listen address; a host other than localhost needs administrator rights
     public string ApiRoutesFile { get; set; } = @"Samples\ApiRoutes_Sample.xlsx";
     public string ApiRoutesSheet { get; set; } = "Routes";
+    public string ApiSpecSheet { get; set; } = "Spec";                          // optional sheet of the routes workbook: request checks / response fields (see ApiSpec); skipped when the default name is not there
     public int ApiRequestCount { get; set; } = 0;         // 0 = answer in the background until the run ends; N = node waits for N calls
     public int ApiIdleSeconds { get; set; } = 60;
     public string MqFolder { get; set; } = @"Samples\MqLocal";             // queue folder: sub folders request (in) and reply (out)

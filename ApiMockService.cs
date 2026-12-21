@@ -20,6 +20,7 @@ public sealed class ApiMockOptions
     public int IdleSeconds { get; init; } = 60;     // only when RequestCount > 0
     public int DelaySeconds { get; init; }
     public string LogFolder { get; init; } = "";    // blank = do not save messages
+    public ApiSpec? Spec { get; init; }             // request checks and response fields from the Spec sheet
     /// <summary>The last 500 calls received (not the built-in /__mock/calls). Lock it before use.</summary>
     public List<Dictionary<string, object?>> Calls { get; } = new();
 }
@@ -116,9 +117,16 @@ public static class ApiMockService
         if (!prefix.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !prefix.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Stub (API): listen address “{prefix}” must start with http:// (e.g. http://localhost:8080/)");
 
+        ApiSpec? spec = null;
+        string specSheet = string.IsNullOrWhiteSpace(c.ApiSpecSheet) ? "Spec" : c.ApiSpecSheet.Trim();
+        if (!specSheet.Equals("Spec", StringComparison.OrdinalIgnoreCase) || HasSheet(file, specSheet))    // the default name is optional, a name typed by the user must exist
+        {
+            spec = ApiSpec.Load(file, specSheet, int.TryParse(c.Seed, out var sd) ? new Random(sd) : new Random());
+            if (spec.FieldCount == 0) spec = null;
+        }
         var options = new ApiMockOptions
         {
-            Routes = routes, Prefix = prefix, RequestCount = c.ApiRequestCount, IdleSeconds = Math.Max(1, c.ApiIdleSeconds),
+            Spec = spec, Routes = routes, Prefix = prefix, RequestCount = c.ApiRequestCount, IdleSeconds = Math.Max(1, c.ApiIdleSeconds),
             DelaySeconds = c.DelaySeconds, LogFolder = Abs(RunContext.Resolve(c.Folder))
         };
         var listener = new HttpListener();
@@ -129,6 +137,12 @@ public static class ApiMockService
             throw new InvalidOperationException($"Stub (API): cannot listen on {prefix}: {ex.Message}. The port may be in use. A host other than localhost needs administrator rights (or run once as administrator: netsh http add urlacl url={prefix} user=%USERNAME%). For calls from another PC also open the firewall: netsh advfirewall firewall add rule name=\"TestFlow API mock\" dir=in action=allow protocol=TCP localport={PrefixRx.Match(prefix).Groups[3].Value.TrimStart(':')}");
         }
         return (listener, options);
+    }
+
+    static bool HasSheet(string file, string sheet)
+    {
+        try { ExcelIO.ReadGrid(file, sheet); return true; }
+        catch (InvalidDataException ex) when (ex.Message.StartsWith("Sheet “")) { return false; }
     }
 
     static List<ApiRoute> LoadRoutes(string file, string sheet)
@@ -170,8 +184,9 @@ public static class ApiMockService
                 if (!File.Exists(bp)) throw Bad($"response file not found: {bp}");
                 body = File.ReadAllText(bp).Trim();
             }
+            if (body.Equals("spec", StringComparison.OrdinalIgnoreCase)) body = "";      // blank / spec = built from the Spec sheet's Response rows
             string ct = Get("ContentType");
-            if (ct.Length == 0) ct = body.StartsWith('{') || body.StartsWith('[') ? "application/json" : body.StartsWith('<') ? "application/xml" : "text/plain";
+            if (ct.Length == 0) ct = body.StartsWith('<') ? "application/xml" : body.Length == 0 || body[0] is '{' or '[' ? "application/json" : "text/plain";
 
             Regex rx;
             try { rx = PathRegex(path); }
@@ -224,16 +239,18 @@ public static class ApiMockService
     static readonly Regex Rx = new(@"\{(req|now):([^{}|]+)(?:\|([^{}]*))?\}|\{guid\}", RegexOptions.Compiled);
 
     /// <summary>{req:query.x} {req:path.id} {req:header.X} {req:json.a.b} {req:xml.A/B} {req:body} {req:json.a|default} · {now:yyyy-MM-dd} · {guid} · {var:x} (saved value).</summary>
-    public static string Render(ApiRoute route, ApiRequest r)
+    public static string Render(ApiRoute route, ApiRequest r) => Expand(route.Body, r, route.Name);
+
+    internal static string Expand(string template, ApiRequest r, string who)
     {
-        string t = RunContext.Resolve(route.Body);
+        string t = RunContext.Resolve(template);
         char first = t.TrimStart().FirstOrDefault();
         return Rx.Replace(t, m =>
         {
             if (!m.Groups[1].Success) return Guid.NewGuid().ToString();
             if (m.Groups[1].Value == "now") return DateTime.Now.ToString(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
             var v = r.Get(m.Groups[2].Value.Trim()) ?? (m.Groups[3].Success ? m.Groups[3].Value : null)
-                ?? throw new InvalidOperationException($"route “{route.Name}” needs {m.Value}, which is not in the request (add |default to allow that)");
+                ?? throw new InvalidOperationException($"route “{who}” needs {m.Value}, which is not in the request (add |default to allow that)");
             return first is '{' or '[' ? JsonEncodedText.Encode(v).ToString() : first == '<' ? System.Security.SecurityElement.Escape(v) : v;
         });
     }
@@ -283,6 +300,7 @@ public static class ApiMockService
         var req = ctx.Request; var res = ctx.Response;
         string label = $"{req.HttpMethod} {req.Url?.AbsolutePath}";
         ApiRequest? r = null; bool admin = false;
+        var bad = new List<string>();
         int status = 500; string body = "", ctype = "application/json"; var headers = new List<(string, string)>(); bool ok = false; string routeName = "";
         try
         {
@@ -307,10 +325,21 @@ public static class ApiMockService
             else
             {
                 routeName = route.Name;
-                body = Render(route, r); status = route.Status; ctype = route.ContentType; headers = route.Headers.ToList();
-                int delay = route.DelaySeconds ?? o.DelaySeconds;
-                if (delay > 0) await Task.Delay(TimeSpan.FromSeconds(delay), ct);
-                ok = true;
+                bad = o.Spec?.Validate(route, r) ?? new List<string>();
+                if (bad.Count > 0)      // the caller's request breaks the spec (required / type / Data Format / length)
+                {
+                    status = 400; ctype = "application/json";
+                    body = JsonSerializer.Serialize(new { code = "400", message = "Request does not match the spec", errors = bad });
+                    log("FAIL", $"Stub (API): call {no} {label}: request does not match the spec: {string.Join("; ", bad)}");
+                }
+                else
+                {
+                    body = route.Body.Length > 0 ? Render(route, r) : o.Spec?.BuildResponse(route, r) ?? "";
+                    status = route.Status; ctype = route.ContentType; headers = route.Headers.ToList();
+                    int delay = route.DelaySeconds ?? o.DelaySeconds;
+                    if (delay > 0) await Task.Delay(TimeSpan.FromSeconds(delay), ct);
+                    ok = true;
+                }
             }
         }
         catch (OperationCanceledException) { log("FAIL", $"Stub (API): stopped before call {no} {label} was answered"); }
@@ -337,7 +366,7 @@ public static class ApiMockService
                     {
                         ["no"] = no, ["time"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.fff"), ["method"] = r.Method, ["path"] = r.Path,
                         ["query"] = req.Url?.Query ?? "", ["headers"] = req.Headers.AllKeys.Where(k => k != null).ToDictionary(k => k!, k => req.Headers[k]),
-                        ["body"] = r.Body, ["json"] = r.Json?.RootElement.Clone(), ["route"] = routeName, ["status"] = status
+                        ["body"] = r.Body, ["json"] = r.Json?.RootElement.Clone(), ["route"] = routeName, ["status"] = status, ["specErrors"] = bad
                     });
                 }
             if (ok) { Save(o, $"{run}_{no:000}_response.txt", $"{status}\r\n\r\n{body}"); log("PASS", $"Stub (API): call {no} {label} answered {status} with “{routeName}”"); }
