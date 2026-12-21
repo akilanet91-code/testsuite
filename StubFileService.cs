@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO;
 using System.Text;
 using ClosedXML.Excel;
 
@@ -34,11 +33,22 @@ public class StubConfig
     public string ColumnMap { get; set; } = "";           // FIELD=DB_COLUMN, one per line: which SELECT column fills which spec field (overrides the spec's "DB Column" column)
     public bool ExplicitDecimalPoint { get; set; }        // false = implied decimal point: 9(18,3) is 18 digits with no '.' (AS400 style)
     public string SaveAs { get; set; } = "stubFile";      // saves the full path as {var:stubFile} for later nodes
+    // MQ reply format (AS400 data queues, XML): see MqStubService
+    public string MqLibrary { get; set; } = "";
+    public string MqRequestQueue { get; set; } = "";
+    public string MqReplyQueue { get; set; } = "";
+    public string MqReplyFile { get; set; } = @"Samples\MqReplies_EAI.xlsx";
+    public string MqReplySheet { get; set; } = "Replies";
+    public string MqEncoding { get; set; } = "UTF-8";      // UTF-8 | ASCII | EBCDIC-037 | EBCDIC-500 | EBCDIC-1140
+    public int MqRequestCount { get; set; } = 0;          // 0 = answer in the background until the run ends; N = node waits for N requests
+    public int MqIdleSeconds { get; set; } = 60;
+    public string MqKeyPath { get; set; } = "";           // keyed reply queue only
+    public int MqKeyLength { get; set; } = 0;
 }
 
 public static class StubFileService
 {
-    public static readonly string[] Formats = { "CSV", "Delimited", "FixedWidth", "Excel", "AS400 (spec + DB)" };
+    public static readonly string[] Formats = { "CSV", "Delimited", "FixedWidth", "Excel", MqStubService.Format, "AS400 (spec + DB)" };
 
     static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
 
@@ -47,6 +57,7 @@ public static class StubFileService
     /// <summary>Generates the file and returns its full path. Throws InvalidOperationException with a readable message.</summary>
     public static async Task<string> RunAsync(StubConfig c, CancellationToken ct)
     {
+        if (c.Format == MqStubService.Format) throw new InvalidOperationException("Stub: the MQ reply stub runs from the Flow window, it does not create a file");
         if (string.IsNullOrWhiteSpace(c.FileName)) throw new InvalidOperationException("Stub: file name is empty");
         if (c.Format.StartsWith("AS400")) return await As400StubWriter.RunAsync(c, ct);
         var cols = ParseColumns(c.Columns, c.Format == "FixedWidth");

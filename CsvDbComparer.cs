@@ -1,5 +1,3 @@
-using System.IO;
-
 namespace TestFlow;
 
 /// <summary>Reads a generated CSV report (any delimiter, header line) and compares it with the database,
@@ -11,8 +9,8 @@ public static class CsvDbComparer
     {
         static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
         bool useDb = !string.IsNullOrWhiteSpace(tc.DbQuery);
-        string dbCs = ""; string? dbErr = null;
-        if (useDb) (dbCs, dbErr) = AppConfig.GetDb();
+        string dbCs = "", dbSql = ""; string? dbErr = null;
+        if (useDb) (dbCs, dbSql, dbErr) = AppConfig.GetDb(tc.DbQuery);
         if (dbErr != null) return (false, dbErr);
         if (string.IsNullOrWhiteSpace(tc.DbQuery) && string.IsNullOrWhiteSpace(tc.ExpectedValues)) return (false, "Fill DbQuery (compare with the database), ExpectedValues (check values in the CSV), or both");
         var (map, mapErr) = ParseMap(tc.ColumnMap);
@@ -59,7 +57,7 @@ public static class CsvDbComparer
         {
             await con.OpenAsync(ct);
             await using var cmd = con.CreateCommand();
-            cmd.CommandText = tc.DbQuery; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
+            cmd.CommandText = dbSql; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             for (int i = 0; i < rd.FieldCount; i++) dbCols.Add(rd.GetName(i));
             while (await rd.ReadAsync(ct))

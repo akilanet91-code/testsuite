@@ -1,6 +1,5 @@
 using System.Data.Common;
 using System.Globalization;
-using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -11,7 +10,7 @@ namespace TestFlow;
 /// Data comes from (in this order) the database SELECT (SourceColumn = DB column), the spec's Default / ExpectedValue, the spec's Generator, or a value made from DataType.
 ///
 /// Spec columns:  TargetColumn, SourceColumn, DataType (text|int|decimal|date|bool), Start, Length            (same as the verifier)
-/// Optional:      Decimals, Format (date format), Align (Left|Right), Pad (fill char), Storage (Display|Zoned|Packed), Default, Generator
+/// Optional:      Decimals, Format / DataFormat (date format, e.g. yyyyMMdd), Align (Left|Right), Pad (fill char), Storage (Display|Zoned|Packed), Default, Generator
 /// </summary>
 public static class As400StubWriter
 {
@@ -181,7 +180,7 @@ public static class As400StubWriter
         {
             var f = new Field { Target = G(r, "TargetColumn") };
             if (f.Target == "") continue;
-            f.Source = G(r, "SourceColumn"); f.Format = G(r, "Format"); f.Align = G(r, "Align").ToLowerInvariant();
+            f.Source = G(r, "SourceColumn"); f.Format = G(r, "Format") is { Length: > 0 } fm ? fm : G(r, "DataFormat") is { Length: > 0 } dfm ? dfm : G(r, "DateFormat"); f.Align = G(r, "Align").ToLowerInvariant();
             f.Pad = G(r, "Pad"); f.Storage = G(r, "Storage").ToLowerInvariant(); f.Default = G(r, "Default"); f.Generator = G(r, "Generator");
             f.HasDefault = f.Default != "";
             f.Required = G(r, "Required").ToLowerInvariant() is "yes" or "y" or "true" or "1";
@@ -203,12 +202,12 @@ public static class As400StubWriter
     // ---------- data ----------
     static async Task<List<Dictionary<string, object?>>> ReadDb(string sql, int max, List<Field> fields, CancellationToken ct)
     {
-        var (cs, err) = AppConfig.GetDb();
+        var (cs, routedSql, err) = AppConfig.GetDb(sql);
         if (err != null) throw new InvalidOperationException("Stub (AS400): " + err);
         var rows = new List<Dictionary<string, object?>>();
         await using DbConnection conn = Db.Create(cs);
         await conn.OpenAsync(ct);
-        await using var cmd = conn.CreateCommand(); cmd.CommandText = sql; cmd.CommandTimeout = 120;
+        await using var cmd = conn.CreateCommand(); cmd.CommandText = routedSql; cmd.CommandTimeout = 120;
         await using var rd = await cmd.ExecuteReaderAsync(ct);
         var cols = Enumerable.Range(0, rd.FieldCount).Select(rd.GetName).ToList();
         // a mapped column that the SELECT does not return is a mistake worth reporting (columns without SourceColumn may come from defaults)

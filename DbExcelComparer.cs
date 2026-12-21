@@ -1,6 +1,5 @@
 using System.Data.Common;
 using System.Globalization;
-using System.IO;
 using ClosedXML.Excel;
 
 namespace TestFlow;
@@ -11,8 +10,8 @@ public static class DbExcelComparer
     public static async Task<(bool ok, string msg)> RunAsync(TestCase tc, CancellationToken ct)
     {
         static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
-        var (dbCs, dbErr) = AppConfig.GetDb(); if (dbErr != null) return (false, dbErr);
         if (string.IsNullOrWhiteSpace(tc.DbQuery)) return (false, "DbQuery is empty");
+        var (dbCs, dbSql, dbErr) = AppConfig.GetDb(tc.DbQuery); if (dbErr != null) return (false, dbErr);
         // the Excel file: ExpectedFile, or (when ExpectedFile is blank) the newest generated file matching FileCheckFolder + FileNamePattern
         string file;
         if (string.IsNullOrWhiteSpace(tc.ExpectedFile) && !string.IsNullOrWhiteSpace(tc.FileCheckFolder))
@@ -49,7 +48,7 @@ public static class DbExcelComparer
         {
             await con.OpenAsync(ct);
             await using var cmd = con.CreateCommand();
-            cmd.CommandText = tc.DbQuery; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
+            cmd.CommandText = dbSql; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             for (int i = 0; i < rd.FieldCount; i++) dbCols.Add(rd.GetName(i));
             while (await rd.ReadAsync(ct))

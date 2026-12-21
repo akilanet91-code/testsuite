@@ -7,7 +7,7 @@ namespace TestFlow;
 ///   S/N | Field Name | Descriptions | Data Type | Format | Length | eMgr Length | Start Posn | Occur | Default Value | Remarks | DB Column
 /// Tables are found by their header row (needs "Field Name" and "Length"); a row with only "Header" / "Trailer" (/ "Detail") above a table
 /// names it, an unnamed table is the Detail. A "Total Length" row ends a table. Columns are found by NAME, so their order does not matter,
-/// and "eMgr Length" is never read. "DB Column" (the column added for the DB mapping) says which SELECT column fills a detail field;
+/// and "eMgr Length" is never read. An optional "Data Format" column (also Date Format) gives a date field's pattern, e.g. yyyyMMdd or YYYYMMDDHHMMSS. "DB Column" (the column added for the DB mapping) says which SELECT column fills a detail field;
 /// in a Trailer it can also be COUNT or SUM(FieldName).
 /// </summary>
 internal static class FsdSpec
@@ -15,7 +15,9 @@ internal static class FsdSpec
     static string N(string? s) => Regex.Replace((s ?? "").ToLowerInvariant(), "[^a-z0-9]", "");
     static readonly HashSet<string> DbNames = new() { "dbcolumn", "dbcol", "dbcolumnname", "dbfield", "dbmapping", "dbcolumnmapping", "sourcecolumn", "tablecolumn" };
 
-    sealed class Cols { public int Sn = -1, Name = -1, Desc = -1, Type = -1, Fmt = -1, Len = -1, Start = -1, Def = -1, Rem = -1, Db = -1; }
+    static readonly HashSet<string> DataFmtNames = new() { "dataformat", "dateformat", "datefmt", "dtformat", "datetimeformat", "outputformat" };
+
+    sealed class Cols { public int Sn = -1, Name = -1, Desc = -1, Type = -1, Fmt = -1, Len = -1, Start = -1, Def = -1, Rem = -1, Db = -1, DataFmt = -1; }
 
     static Cols? HeaderRow(string[] row)
     {
@@ -33,6 +35,7 @@ internal static class FsdSpec
             else if (n is "defaultvalue" or "default" && c.Def < 0) c.Def = i;
             else if (n == "remarks" && c.Rem < 0) c.Rem = i;
             else if (DbNames.Contains(n) && c.Db < 0) c.Db = i;
+            else if (DataFmtNames.Contains(n) && c.DataFmt < 0) c.DataFmt = i;
         }
         return c.Name >= 0 && c.Len >= 0 ? c : null;
     }
@@ -72,8 +75,14 @@ internal static class FsdSpec
 
             var f = new As400StubWriter.Field { Target = name, Desc = desc, Start = start, Length = length, Type = "text" };
             if (kind == '9') { f.Type = dec > 0 ? "decimal" : "int"; f.Decimals = dec; }
-            var df = DateFormat(Cell(cols.Rem), desc, name, length, kind);
-            if (df != null) { f.Type = "date"; f.Format = df; }
+            // "Data Format" column (e.g. yyyyMMdd) wins; else the Remarks text, else a date-like field name + length
+            var df = ExplicitFormat(Cell(cols.DataFmt), name, i + 1) ?? DateFormat(Cell(cols.Rem), desc, name, length, kind);
+            if (df != null)
+            {
+                f.Type = "date"; f.Format = df;
+                var width = new DateTime(2024, 12, 31, 23, 59, 59).ToString(df, System.Globalization.CultureInfo.InvariantCulture).Length;
+                if (width != length) Runner.LogSink?.Invoke("WARN", $"Stub (AS400): spec row {i + 1}, field “{name}”: date format {df} is {width} characters but Length is {length}");
+            }
             else if (f.Type == "int") f.Pad = "0";                                   // "ALL FILES PAD WITH LEADING '0' FOR NUMERIC FIELDS"
             else if (f.Type == "decimal") { if (explicitPoint) f.Pad = "0"; else f.Storage = "zoned"; }   // zoned = digits only, implied decimal point
 
@@ -96,6 +105,16 @@ internal static class FsdSpec
             next = start + length;
         }
         return lay == null || lay.Header.Count + lay.Detail.Count + lay.Trailer.Count == 0 ? null : lay;
+    }
+
+    /// <summary>The "Data Format" cell: a date/time pattern written as yyyyMMdd, YYYYMMDDHHMMSS, yyyy-MM-dd HH:mm:ss, DD/MM/YYYY ... Blank = none.</summary>
+    static string? ExplicitFormat(string cell, string name, int row)
+    {
+        var v = cell.Trim().Trim('"', '“', '”', '\'');
+        if (v.Length == 0) return null;
+        if (!Regex.IsMatch(v, @"^[YyMmDdHhSs/\-:. ,]+$") || !Regex.IsMatch(v, @"[YyDdHh]"))
+            throw new InvalidOperationException($"Stub (AS400): spec row {row}, field “{name}”: Data Format “{v}” is not a date/time format (use e.g. yyyyMMdd, yyyy-MM-dd HH:mm:ss, DD/MM/YYYY)");
+        return ToNetFormat(v);
     }
 
     /// <summary>Date format from the Remarks ("Date format "YYYYMMDDHHMMSS""), else from a date-like field name and its length.</summary>

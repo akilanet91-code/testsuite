@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -137,14 +136,14 @@ public static class ApiDbComparer
 
     static async Task<string?> CompareDbAsync(TestCase tc, JsonDocument? doc, List<string> issues, CancellationToken ct)
     {
-        var (dbCs, dbErr) = AppConfig.GetDb(); if (dbErr != null) { issues.Add(dbErr); return null; }
+        var (dbCs, dbSql, dbErr) = AppConfig.GetDb(tc.DbQuery); if (dbErr != null) { issues.Add(dbErr); return null; }
         bool noRows = (tc.ExpectNoDbRows ?? "").Trim().ToLowerInvariant() is "yes" or "y" or "true" or "1";
 
         // {api:path} in the query = value from the response root, sent as a SQL parameter
         var args = new List<string>(); string sql;
         try
         {
-            sql = Regex.Replace(tc.DbQuery, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
+            sql = Regex.Replace(dbSql, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
             {
                 if (doc == null || !ApiDbVerifier.TryGetPath(doc.RootElement, (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value), out var v)) throw new InvalidOperationException($"Query placeholder “{m.Value}” not found in API response");
                 args.Add(v); return Db.Marker(args.Count - 1);
@@ -203,25 +202,25 @@ public static class ApiDbComparer
                 if (dbRows.Count == 0) issues.Add("ExpectedValues: DbQuery returned no row");
                 else
                 {
-                    string DBkey = (tc.KeyColumn ?? "").Trim(); var used = new HashSet<int>(); int okCount = 0;
+                    string recKey = (tc.KeyColumn ?? "").Trim(); var used = new HashSet<int>(); int okCount = 0;
                     for (int b2 = 0; b2 < blocks.Count; b2++)
                     {
                         var exp = blocks[b2];
-                        var kv = DBkey.Length > 0 ? exp.FirstOrDefault(x => x.col.Equals(DBkey, StringComparison.OrdinalIgnoreCase)) : default;
+                        var kv = recKey.Length > 0 ? exp.FirstOrDefault(x => x.col.Equals(recKey, StringComparison.OrdinalIgnoreCase)) : default;
                         bool hasKey = kv.col != null;
-                        string label = blocks.Count > 1 ? $"Expected row {b2 + 1}" + (hasKey ? $" ({DBkey}={kv.value})" : "") : "ExpectedValues";
+                        string label = blocks.Count > 1 ? $"Expected row {b2 + 1}" + (hasKey ? $" ({recKey}={kv.value})" : "") : "ExpectedValues";
                         int found = -1; List<string>? best = null;
                         for (int i = 0; i < dbRows.Count && found < 0; i++)
                         {
                             if (used.Contains(i)) continue;
-                            if (hasKey && DbExcelComparer.Norm(dbRows[i].GetValueOrDefault(DBkey, "")) != DbExcelComparer.Norm(kv.value)) continue;
+                            if (hasKey && DbExcelComparer.Norm(dbRows[i].GetValueOrDefault(recKey, "")) != DbExcelComparer.Norm(kv.value)) continue;
                             var diffs = DbRecordCheck.CompareRow(dbRows[i], exp, dbCols, tc);
                             if (diffs.Count == 0) found = i;
                             else if (best == null || diffs.Count < best.Count) best = diffs;
                         }
                         if (found >= 0) { used.Add(found); okCount++; }
                         else if (best != null) issues.Add($"{label}: {best.Count} value(s) differ: " + string.Join("; ", best.Take(10)) + (best.Count > 10 ? " …" : ""));
-                        else issues.Add($"{label}: no unused DB row" + (hasKey ? $" with {DBkey}={kv.value}" : ""));
+                        else issues.Add($"{label}: no unused DB row" + (hasKey ? $" with {recKey}={kv.value}" : ""));
                     }
                     if (okCount == blocks.Count)
                         expectedMsg = blocks.Count == 1 ? $"ExpectedValues: all {blocks[0].Count} value(s) match"

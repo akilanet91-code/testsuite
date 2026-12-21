@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO;
 using System.Text;
 
 namespace TestFlow;
@@ -13,8 +12,8 @@ public static class FixedFileDbComparer
     public static async Task<(bool ok, string msg)> RunAsync(TestCase tc, CancellationToken ct)
     {
         static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
-        var (dbCs, dbErr) = AppConfig.GetDb(); if (dbErr != null) return (false, dbErr);
         if (string.IsNullOrWhiteSpace(tc.DbQuery)) return (false, "DbQuery is empty");
+        var (dbCs, dbSql, dbErr) = AppConfig.GetDb(tc.DbQuery); if (dbErr != null) return (false, dbErr);
         var (fields, layoutError) = ParseLayout(tc.FieldLayout);
         if (layoutError != null) return (false, layoutError);
 
@@ -56,7 +55,7 @@ public static class FixedFileDbComparer
         {
             await con.OpenAsync(ct);
             await using var cmd = con.CreateCommand();
-            cmd.CommandText = tc.DbQuery; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
+            cmd.CommandText = dbSql; cmd.CommandTimeout = Math.Max(5, tc.TimeoutSeconds > 0 ? tc.TimeoutSeconds : 60);
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             for (int i = 0; i < rd.FieldCount; i++) dbCols.Add(rd.GetName(i));
             while (await rd.ReadAsync(ct))

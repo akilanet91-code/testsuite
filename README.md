@@ -15,7 +15,7 @@ Node > **Advanced** tab > **STUB SERVICE**. Tick "Enable stub service" and runni
 - Output folder (relative = exe folder), File name (`{yyyyMMdd_HHmmss}` = date/time, `{var:x}` = saved value), Format: CSV / Delimited (any delimiter) / FixedWidth / Excel, header on/off, number of rows, simulated delay, seed (same data each run).
 - Columns, one per line: `NAME=generator` (fixed width: `NAME=generator@length`). Generators: `seq:1`, `int:1-100`, `decimal:0-500:2`, `date:2024-01-01..2024-12-31:yyyy-MM-dd`, `choice:A|B|C`, `const:X`, `text:8`, `name`, `email`, `bool`, `guid`.
 - **AS400 (spec + DB)** format: fixed-length records driven by a spec workbook (sheet `Mapping`, the same spec ExcelVerify uses: `TargetColumn, SourceColumn, DataType, Start, Length` + optional `Decimals, Storage, Align, Pad, Format, Default, Generator`). Sample: `Samples\StubSpec_AS400.xlsx`.
-  - **FSD spec sheet (Header / Detail / Trailer):** the spec file can be the interface sheet itself (e.g. sheet `UT_RIM_APPL`): tables with `S/N, Field Name, Descriptions, Data Type, Format, Length, Start Posn, Occur, Default Value, Remarks`. A row `Header` / `Trailer` above a table names it, the unnamed table is the Detail, a `Total Length` row ends a table. Columns are found by name; `eMgr Length` is ignored. `Format` `X(n)` = text, `9(n)` = number zero padded, `9(n,m)` = n digits with m implied decimals (tick "Write a decimal point" for an explicit `.`); a Remarks text `Date format "YYYYMMDDHHMMSS"` makes the field a date (now / DB value). `Default Value` `Spaces` / `Zeros` / text is used when there is no DB value. Header and trailer records are built from their tables: defaults, today's date, `TOTRECS` = detail record count; other trailer values via the `DB Column` cell: `COUNT` or `SUM(DetailField)`. Sample: `Samples\StubSpec_FSD_UT_RIM_APPL.xlsx` (only the fields visible in the screenshot, plus example rows: replace with your full sheet).
+  - **FSD spec sheet (Header / Detail / Trailer):** the spec file can be the interface sheet itself (e.g. sheet `UT_RIM_APPL`): tables with `S/N, Field Name, Descriptions, Data Type, Format, Length, Start Posn, Occur, Default Value, Remarks`. A row `Header` / `Trailer` above a table names it, the unnamed table is the Detail, a `Total Length` row ends a table. Columns are found by name; `eMgr Length` is ignored. `Format` `X(n)` = text, `9(n)` = number zero padded, `9(n,m)` = n digits with m implied decimals (tick "Write a decimal point" for an explicit `.`); an optional **`Data Format`** column (also `Date Format`) with a pattern such as `yyyyMMdd`, `YYYYMMDDHHMMSS`, `yyyy-MM-dd HH:mm:ss` or `DD/MM/YYYY` makes the field a date (now / DB value) and wins over the Remarks text, which is still understood (`Date format "YYYYMMDDHHMMSS"`); a warning is logged when the pattern's width differs from `Length`; in the one-table `Mapping` sheet the same pattern goes in `Format` (or `DataFormat`). `Default Value` `Spaces` / `Zeros` / text is used when there is no DB value. Header and trailer records are built from their tables: defaults, today's date, `TOTRECS` = detail record count; other trailer values via the `DB Column` cell: `COUNT` or `SUM(DetailField)`. Sample: `Samples\StubSpec_FSD_UT_RIM_APPL.xlsx` (only the fields visible in the screenshot, plus example rows: replace with your full sheet).
   - **DB Column:** add a column headed `DB Column` to the sheet and type, per Detail field, the SELECT column that fills it (blank = same name as the field). Or fill the node's **Column map** box with `FIELD=DB_COLUMN` lines (no change to the spec file needed; it wins over the sheet).
   - **DB data:** give a `SELECT` and each spec field is filled from the result column named in `SourceColumn` (blank = same as `TargetColumn`); one record per row (`Max DB rows`, 0 = all). A mapped column the SELECT does not return is an error that lists the returned columns. Fields without a DB value use `Default`, then `Generator`, then a value made from `DataType`. Without a SELECT every record is generated. The DB is the one in `appsettings.json` (SQL Server); `{var:x}` works inside the SELECT.
   - **AS400 details:** Encoding ASCII / UTF-8 / EBCDIC-037 / 500 / 1140; record end CRLF, LF or none (pure fixed records); `Storage` Display, Zoned (implied decimal point, sign overpunch) or Packed (COMP-3); zero or space padding; date formats such as `yyyyMMdd`.
@@ -130,6 +130,71 @@ database rows returned by `DbQuery` (run after the app finished).
 - Numbers compare as numbers (`Tolerance`), dates as dates, others as text. Spaces around a value are trimmed.
 - Reported: wrong values (file vs DB), records only in the file, rows only in the DB, lines shorter than the layout.
 Try it: import `Samples\TestCases_FixedFileDb.xlsx` (uses `Samples\Accounts_Input.txt`).
+
+## Multiple databases
+Add named connections next to the default one in `appsettings.json`, then name the database in the query.
+```json
+{
+  "Database": {
+    "ConnectionString": "Data Source=localhost;Initial Catalog=Bank;Integrated Security=True;TrustServerCertificate=True",
+    "Connections": {
+      "Bank": "Data Source=localhost;Initial Catalog=Bank;Integrated Security=True;TrustServerCertificate=True",
+      "Risk": "Data Source=RISKSRV;Initial Catalog=RiskDb;User Id=tester;Password=***;TrustServerCertificate=True"
+    }
+  }
+}
+```
+| Query | Runs on |
+|---|---|
+| `SELECT * FROM Customer` | default `ConnectionString` |
+| `SELECT * FROM Risk..Customer` | `Risk`, default schema |
+| `SELECT * FROM Risk.sales.Customer` | `Risk`, schema `sales` |
+| `SELECT * FROM Risk...Customer` | `Risk` (three dots work like two) |
+
+- The name is a key in `Connections`, or that connection's database name (`RiskDb..Customer`) when only one connection uses it. Case does not matter.
+- Joins across databases work only when their connections have the same `Data Source`; the query then runs on the first one named, with that login. Put the database name on every table in such a query.
+- Databases on different servers cannot be joined in one query. Use separate test cases or nodes.
+- An unknown name is left as written, so SQL Server's own cross-database syntax still works on the default connection.
+- `ConnectionString` is optional when every query names its database.
+- `TESTFLOW_DB_CONNECTION_<Name>` overrides one named connection (e.g. `TESTFLOW_DB_CONNECTION_Risk`).
+- Works in `DbQuery`, `DbCheckQuery` and the AS400 stub SELECT.
+
+## MQ stub: reply to requests on AS400 data queues
+Set a Stub service node's **File format** to `MQ reply (AS400 data queue)`. The stub receives XML requests from a data queue and
+sends back the XML reply you define, in place of the AS400 program.
+
+Needs on the test PC: **IBM i Access ODBC Driver** (IBM i Access Client Solutions, Windows Application Package) and the NuGet
+package `System.Data.Odbc` 8.0.1 (copy it to `LocalPackages` for an offline build). The IBM i needs the SQL services
+`QSYS2.RECEIVE_DATA_QUEUE` and `QSYS2.SEND_DATA_QUEUE_BINARY`; the user needs authority to the library and both queues.
+
+`appsettings.json` (or the environment variable `TESTFLOW_AS400_CONNECTION`, which keeps the password out of the file):
+```json
+"As400": { "ConnectionString": "Driver={IBM i Access ODBC Driver};System=MYAS400;Uid=TESTUSER;Pwd=***" }
+```
+
+**Receiving removes the message.** Point the stub at test queues. If the real program reads the same request queue, each of
+them gets only some of the messages. Old messages already on the queue are answered too.
+
+Reply sheet (`Replies`); samples: `Samples\\MqReplies_EAI.xlsx` (EAI `SvcRq` / `SvcRs`) and `MqReplies_Sample.xlsx`.
+The first matching row wins.
+
+| Column | Meaning |
+|---|---|
+| `Name` | shown in the log |
+| `Request` | a sample request XML (or a file name). Only used to take match values from |
+| `Match` | blank = same `SvcRq/ChannelId` and `SvcRq/SvcCode` as the sample. A path (`RIMRq/CIFNo`) = same value as the sample. `path=value` = that value. `*` = any request |
+| `Response` | the reply XML, or the name of an XML file next to the workbook (cells hold at most 32767 characters) |
+| `Copy` | `ResponsePath=RequestPath` per line; `:18` pads with leading zeros. Blank = `SvcRs/SvcRqId=SvcRq/SvcRqId`. `-` = nothing |
+| `DelaySeconds` | optional, to test timeouts |
+
+- Paths: `SvcCode`, `SvcRq/SvcCode`, `Header/@id`. Namespaces and name case are ignored. Values are compared case sensitively.
+- Everything in the Response that is not copied or a placeholder is sent exactly as written.
+- Placeholders in the reply: `{req:path}`, `{now:yyyyMMddHHmmss}`, `{guid}`, `{var:name}`.
+- **Requests to wait for** = 0: the node passes once connected and answers while the following nodes run; the listener stops when
+  the flow ends (with "Run node", when you press Stop). N: the node waits until N requests are handled.
+- A request that matches no row, or is not XML, gets no reply, is logged as FAIL and fails the stub.
+- Requests and replies are saved in the output folder (they may contain customer data).
+- Request queue must be non-keyed. For a keyed reply queue fill the key path and key length.
 
 ## Database (SQL Server only)
 All database checks use SQL Server through `Microsoft.Data.SqlClient`. The connection string is in `appsettings.json`. Values from `{api:path}` in a query are sent as SQL parameters (`@p0`, `@p1`, ...) automatically.

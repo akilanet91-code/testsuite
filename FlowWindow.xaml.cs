@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -52,7 +51,7 @@ public partial class FlowWindow : Window
         Log("INFO", "Ready. Click a node to edit it; use Advanced > Import Excel to give that node its own test cases.");
         AppState.CasesImported += OnImported;
         Runner.LogSink = (level, msg) => Dispatcher.Invoke(() => Log(level, msg));
-        Closed += (_, _) => { Runner.LogSink = null; CloseAllRunners(); };
+        Closed += (_, _) => { cts?.Cancel(); Runner.LogSink = null; CloseAllRunners(); };
         Closed += (_, _) => AppState.CasesImported -= OnImported;
     }
 
@@ -358,7 +357,7 @@ public partial class FlowWindow : Window
     /// <summary>Stub service settings. dedicated = the node is a "Stub service" node (always on, shown in Properties); otherwise an optional section of the Advanced tab.</summary>
     void BuildStubUi(Panel P, FlowNode n, bool dedicated)
     {
-        Section(P, dedicated ? "FILE TO GENERATE" : "STUB SERVICE (generate a file instead of running this node)");
+        Section(P, dedicated ? "FILE TO GENERATE" : "STUB SERVICE (generate a file or answer MQ requests instead of running this node)");
         var st = n.Stub;
         if (!dedicated)
         {
@@ -366,15 +365,36 @@ public partial class FlowWindow : Window
             en.Checked += (_, _) => { st.Enabled = true; Refresh(n); }; en.Unchecked += (_, _) => { st.Enabled = false; Refresh(n); };
             P.Children.Add(en);
         }
-        AddPathField(P, "Output folder: where the file is saved (e.g. D:\\TestOutput; relative = exe folder; created if missing)", st.Folder, t => st.Folder = t, folder: true);
-        AddField(P, "File name  ({yyyyMMdd_HHmmss} = date/time, {var:x} = saved value)", st.FileName, t => st.FileName = t);
+        AddPathField(P, "Output folder: where the file is saved; MQ stub: where requests and replies are saved (relative = exe folder)", st.Folder, t => st.Folder = t, folder: true);
+        var fileName = new StackPanel(); P.Children.Add(fileName);
+        AddField(fileName, "File name  ({yyyyMMdd_HHmmss} = date/time, {var:x} = saved value)", st.FileName, t => st.FileName = t);
         P.Children.Add(new TextBlock { Text = "File format", Foreground = Res("Mu"), FontSize = 12, Margin = new Thickness(0, 10, 0, 4) });
         var fmt = new ComboBox { ItemsSource = StubFileService.Formats, SelectedItem = st.Format };
         fmt.SelectionChanged += (_, _) => { if (fmt.SelectedItem is string f) st.Format = f; };
         P.Children.Add(fmt);
-        var simple = new StackPanel(); var spec = new StackPanel();
-        P.Children.Add(simple); P.Children.Add(spec);
-        void ShowFormat() { bool a4 = st.Format.StartsWith("AS400"); spec.Visibility = a4 ? Visibility.Visible : Visibility.Collapsed; simple.Visibility = a4 ? Visibility.Collapsed : Visibility.Visible; }
+        var simple = new StackPanel(); var spec = new StackPanel(); var mq = new StackPanel();
+        P.Children.Add(simple); P.Children.Add(spec); P.Children.Add(mq);
+        void ShowFormat()
+        {
+            bool a4 = st.Format.StartsWith("AS400"), isMq = st.Format == MqStubService.Format;
+            spec.Visibility = a4 ? Visibility.Visible : Visibility.Collapsed;
+            mq.Visibility = isMq ? Visibility.Visible : Visibility.Collapsed;
+            simple.Visibility = a4 || isMq ? Visibility.Collapsed : Visibility.Visible;
+            fileName.Visibility = isMq ? Visibility.Collapsed : Visibility.Visible;
+        }
+        AddField(mq, "AS400 library of the data queues", st.MqLibrary, t => st.MqLibrary = t);
+        AddField(mq, "Request queue (the stub REMOVES messages from it: use a test queue)", st.MqRequestQueue, t => st.MqRequestQueue = t);
+        AddField(mq, "Reply queue", st.MqReplyQueue, t => st.MqReplyQueue = t);
+        AddPathField(mq, "Reply file (.xlsx): Name, Request, Match, Response, Copy, DelaySeconds (Request / Response: XML or a file name)", st.MqReplyFile, t => st.MqReplyFile = t, folder: false);
+        AddField(mq, "Reply sheet name", st.MqReplySheet, t => st.MqReplySheet = t);
+        mq.Children.Add(new TextBlock { Text = "Message encoding", Foreground = Res("Mu"), FontSize = 12, Margin = new Thickness(0, 10, 0, 4) });
+        var mqEnc = new ComboBox { ItemsSource = As400StubWriter.Encodings, SelectedItem = st.MqEncoding };
+        mqEnc.SelectionChanged += (_, _) => { if (mqEnc.SelectedItem is string x) st.MqEncoding = x; };
+        mq.Children.Add(mqEnc);
+        AddField(mq, "Requests to wait for (0 = answer in the background until the run ends)", st.MqRequestCount.ToString(), t => { if (int.TryParse(t, out var v)) st.MqRequestCount = v; });
+        AddField(mq, "Fail if no request for (seconds), when waiting for requests", st.MqIdleSeconds.ToString(), t => { if (int.TryParse(t, out var v)) st.MqIdleSeconds = v; });
+        AddField(mq, "Keyed reply queue only: request path used as the key, e.g. Header/CorrelId", st.MqKeyPath, t => st.MqKeyPath = t);
+        AddField(mq, "Keyed reply queue only: key length (KEYLEN)", st.MqKeyLength.ToString(), t => { if (int.TryParse(t, out var v)) st.MqKeyLength = v; });
         fmt.SelectionChanged += (_, _) => { ShowFormat(); Refresh(n); };
 
         AddField(simple, "Delimiter (Delimited only: comma / pipe / tab / semicolon / tilde / any text)", st.Delimiter, t => st.Delimiter = t);
@@ -468,7 +488,13 @@ public partial class FlowWindow : Window
     {
         n.Status = "running"; Refresh(n); Log("INFO", $"Running “{n.Name}”");
         bool ok = false;
-        if (n.Stub.Enabled || n.Kind == "StubService")
+        if ((n.Stub.Enabled || n.Kind == "StubService") && n.Stub.Format == MqStubService.Format)
+        {
+            try { ok = await StartMqAsync(n, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { Log("FAIL", "Stub service failed: " + ex.Message); }
+        }
+        else if (n.Stub.Enabled || n.Kind == "StubService")
         {
             try
             {
@@ -514,6 +540,51 @@ public partial class FlowWindow : Window
         return ok;
     }
 
+    // ---------- MQ stub listeners ----------
+    readonly List<(FlowNode node, CancellationTokenSource stop, Task<MqStubResult> task)> mqListeners = new();
+
+    /// <summary>RequestCount 0: starts answering in the background and returns. N: waits until N requests are handled.</summary>
+    async Task<bool> StartMqAsync(FlowNode n, CancellationToken ct)
+    {
+        var (queue, options) = await MqStubSetup.OpenAsync(n.Stub);
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task<MqStubResult> Listen()
+        {
+            using (queue)
+            {
+                var r = await MqStubService.ListenAsync(queue, options, Log, stop.Token);
+                Log(r.Ok ? "INFO" : "FAIL", $"Stub (MQ) “{n.Name}” stopped: {r}");
+                return r;
+            }
+        }
+        var task = Listen();
+        if (options.RequestCount > 0)
+        {
+            var result = await task;
+            ct.ThrowIfCancellationRequested();
+            return result.Ok;
+        }
+        // the first receive shows a wrong queue name or missing authority at once: report that on this node
+        if (await Task.WhenAny(task, Task.Delay(3000, ct)) == task) return (await task).Ok;
+        mqListeners.Add((n, stop, task));
+        Log("INFO", $"Stub (MQ) listening on {n.Stub.MqLibrary}/{n.Stub.MqRequestQueue}, replies go to {n.Stub.MqReplyQueue}");
+        return true;
+    }
+
+    /// <summary>cancel = stop the listeners now; otherwise wait until Stop is pressed. False when a listener had problems.</summary>
+    async Task<bool> StopMqAsync(bool cancel)
+    {
+        bool ok = true;
+        foreach (var l in mqListeners.ToList())
+        {
+            if (cancel) l.stop.Cancel();
+            var r = await l.task;
+            if (!r.Ok) { ok = false; l.node.Status = "failed"; if (views.ContainsKey(l.node.Id)) Refresh(l.node); }
+            mqListeners.Remove(l);
+        }
+        return ok;
+    }
+
     List<FlowNode> Order()
     {
         var incoming = doc.Edges.Select(e => e.To).ToHashSet();
@@ -539,6 +610,8 @@ public partial class FlowWindow : Window
     async void RunFlow_Click(object s, RoutedEventArgs e)
     {
         if (doc.Nodes.Count == 0) return;
+        cts?.Cancel();      // a listener left from an earlier run must not take this run's requests
+        await StopMqAsync(cancel: false);
         cts = new CancellationTokenSource(); StopBtn.IsEnabled = true;
         foreach (var n in doc.Nodes) n.Status = "";
         RunContext.Clear();
@@ -553,17 +626,24 @@ public partial class FlowWindow : Window
                 prev = ok ? "passed" : "failed";
                 if (!ok && n.OnFailure == "Stop flow") { Log("FAIL", "Flow stopped"); return; }
             }
-            Log("PASS", "Flow finished");
+            bool mqOk = await StopMqAsync(cancel: true);
+            Log(mqOk ? "PASS" : "FAIL", mqOk ? "Flow finished" : "Flow finished, but the MQ stub had problems (see above)");
         }
         catch (OperationCanceledException) { Log("INFO", "Flow stopped by user"); }
-        finally { StopBtn.IsEnabled = false; }
+        finally { await StopMqAsync(cancel: true); StopBtn.IsEnabled = false; }
     }
 
     async void RunNode_Click(object s, RoutedEventArgs e)
     {
         if (sel == null) return;
+        cts?.Cancel();
+        await StopMqAsync(cancel: false);
         cts = new CancellationTokenSource(); StopBtn.IsEnabled = true;
-        try { await ExecNodeAsync(sel, cts.Token); }
+        try
+        {
+            await ExecNodeAsync(sel, cts.Token);
+            if (mqListeners.Count > 0) { Log("INFO", "Stub (MQ) is listening. Press Stop to end."); await StopMqAsync(cancel: false); }
+        }
         catch (OperationCanceledException) { Log("INFO", "Stopped by user"); }
         finally { StopBtn.IsEnabled = false; }
     }

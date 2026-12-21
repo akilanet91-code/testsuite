@@ -11,8 +11,8 @@ public static class ApiDbVerifier
     public static async Task<(bool ok, string msg)> RunAsync(TestCase tc, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(tc.ApiJsonPath)) return (false, "ApiJsonPath is empty (e.g. data.customer.balance)");
-        var (dbCs, dbErr) = AppConfig.GetDb(); if (dbErr != null) return (false, dbErr);
         if (string.IsNullOrWhiteSpace(tc.DbQuery)) return (false, "DbQuery is empty");
+        var (dbCs, dbSql, dbErr) = AppConfig.GetDb(tc.DbQuery); if (dbErr != null) return (false, dbErr);
 
         // 1. API call
         var (status, body) = await Runner.SendApi(tc, ct);
@@ -29,7 +29,7 @@ public static class ApiDbVerifier
 
             // 2. Database query. {api:path} placeholders in the query become SQL parameters (safe from injection).
             var args = new List<string?>();
-            string sql = Regex.Replace(tc.DbQuery, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
+            string sql = Regex.Replace(dbSql, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
             {
                 if (!TryGetPath(doc.RootElement, (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value), out var v)) throw new InvalidOperationException($"Query placeholder “{m.Value}” not found in API response");
                 args.Add(v);

@@ -13,7 +13,7 @@ public static class DbRecordCheck
     public static async Task<(bool ok, string msg)> RunAsync(TestCase tc, CancellationToken ct, JsonDocument? api = null)
     {
         if (string.IsNullOrWhiteSpace(tc.DbCheckQuery)) return (false, "DbCheckQuery is empty");
-        var (cs, err) = AppConfig.GetDb();
+        var (cs, checkSql, err) = AppConfig.GetDb(tc.DbCheckQuery);
         if (err != null) return (false, err);
         bool wantExists = !((tc.DbCheckExpect ?? "").Trim().ToLowerInvariant().Replace(" ", "") is "notexists" or "notexist" or "no" or "none");
 
@@ -21,7 +21,7 @@ public static class DbRecordCheck
         var args = new List<string>(); string sql;
         try
         {
-            sql = Regex.Replace(tc.DbCheckQuery, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
+            sql = Regex.Replace(checkSql, @"'\{api:([^}]+)\}'|\{api:([^}]+)\}", m =>
             {
                 var path = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
                 if (api == null || !ApiDbVerifier.TryGetPath(api.RootElement, path, out var v))
