@@ -373,15 +373,16 @@ public partial class FlowWindow : Window
         var fmt = new ComboBox { ItemsSource = StubFileService.Formats, SelectedItem = st.Format };
         fmt.SelectionChanged += (_, _) => { if (fmt.SelectedItem is string f) st.Format = f; };
         P.Children.Add(fmt);
-        var simple = new StackPanel(); var spec = new StackPanel(); var mq = new StackPanel();
-        P.Children.Add(simple); P.Children.Add(spec); P.Children.Add(mq);
+        var simple = new StackPanel(); var spec = new StackPanel(); var mq = new StackPanel(); var api = new StackPanel();
+        P.Children.Add(simple); P.Children.Add(spec); P.Children.Add(mq); P.Children.Add(api);
         void ShowFormat()
         {
-            bool a4 = st.Format.StartsWith("AS400"), isMq = st.Format == MqStubService.Format;
+            bool a4 = st.Format.StartsWith("AS400"), isMq = st.Format == MqStubService.Format, isApi = st.Format == ApiMockService.Format;
             spec.Visibility = a4 ? Visibility.Visible : Visibility.Collapsed;
             mq.Visibility = isMq ? Visibility.Visible : Visibility.Collapsed;
-            simple.Visibility = a4 || isMq ? Visibility.Collapsed : Visibility.Visible;
-            fileName.Visibility = isMq ? Visibility.Collapsed : Visibility.Visible;
+            api.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
+            simple.Visibility = a4 || isMq || isApi ? Visibility.Collapsed : Visibility.Visible;
+            fileName.Visibility = isMq || isApi ? Visibility.Collapsed : Visibility.Visible;
         }
         AddPathField(mq, "Queue folder: requests are read from its sub folder request (the stub REMOVES them), replies are written to reply as <request file>.reply.xml", st.MqFolder, t => st.MqFolder = t, folder: true);
         AddPathField(mq, "Reply file (.xlsx): Name, Request, Match, Response, Copy, DelaySeconds (Request / Response: XML or a file name)", st.MqReplyFile, t => st.MqReplyFile = t, folder: false);
@@ -392,6 +393,11 @@ public partial class FlowWindow : Window
         mq.Children.Add(mqEnc);
         AddField(mq, "Requests to wait for (0 = answer in the background until the run ends)", st.MqRequestCount.ToString(), t => { if (int.TryParse(t, out var v)) st.MqRequestCount = v; });
         AddField(mq, "Fail if no request for (seconds), when waiting for requests", st.MqIdleSeconds.ToString(), t => { if (int.TryParse(t, out var v)) st.MqIdleSeconds = v; });
+        AddField(api, "Listen address (e.g. http://localhost:8080/ ; another host name needs administrator rights). Saved as {var:<Save as>} for later nodes", st.ApiPrefix, t => st.ApiPrefix = t);
+        AddPathField(api, "Routes file (.xlsx): Name, Method, Path, Match, Status, ContentType, Headers, Response, DelaySeconds (Response: JSON / XML / text, or a file name)", st.ApiRoutesFile, t => st.ApiRoutesFile = t, folder: false);
+        AddField(api, "Routes sheet name", st.ApiRoutesSheet, t => st.ApiRoutesSheet = t);
+        AddField(api, "Calls to wait for (0 = answer in the background until the run ends)", st.ApiRequestCount.ToString(), t => { if (int.TryParse(t, out var v)) st.ApiRequestCount = v; });
+        AddField(api, "Fail if no call for (seconds), when waiting for calls", st.ApiIdleSeconds.ToString(), t => { if (int.TryParse(t, out var v)) st.ApiIdleSeconds = v; });
         fmt.SelectionChanged += (_, _) => { ShowFormat(); Refresh(n); };
 
         AddField(simple, "Delimiter (Delimited only: comma / pipe / tab / semicolon / tilde / any text)", st.Delimiter, t => st.Delimiter = t);
@@ -485,7 +491,13 @@ public partial class FlowWindow : Window
     {
         n.Status = "running"; Refresh(n); Log("INFO", $"Running “{n.Name}”");
         bool ok = false;
-        if ((n.Stub.Enabled || n.Kind == "StubService") && n.Stub.Format == MqStubService.Format)
+        if ((n.Stub.Enabled || n.Kind == "StubService") && n.Stub.Format == ApiMockService.Format)
+        {
+            try { ok = await StartApiAsync(n, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { Log("FAIL", "Stub service failed: " + ex.Message); }
+        }
+        else if ((n.Stub.Enabled || n.Kind == "StubService") && n.Stub.Format == MqStubService.Format)
         {
             try { ok = await StartMqAsync(n, ct); }
             catch (OperationCanceledException) { throw; }
@@ -567,6 +579,30 @@ public partial class FlowWindow : Window
         Log("INFO", queue is LocalFolderQueue lq
             ? $"Stub (MQ) listening on folder {lq.RequestFolder}, replies go to {lq.ReplyFolder}"
             : "Stub (MQ) listening");
+        return true;
+    }
+
+    /// <summary>API mock: listens on the configured address. CallCount 0: answers in the background and returns. N: waits until N calls are handled.</summary>
+    async Task<bool> StartApiAsync(FlowNode n, CancellationToken ct)
+    {
+        var (listener, options) = ApiMockService.Open(n.Stub);
+        if (!string.IsNullOrWhiteSpace(n.Stub.SaveAs)) RunContext.Set(n.Stub.SaveAs.Trim(), options.Prefix.TrimEnd('/'));
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task<MqStubResult> Listen()
+        {
+            var r = await ApiMockService.ListenAsync(listener, options, Log, stop.Token);
+            Log(r.Ok ? "INFO" : "FAIL", $"Stub (API) “{n.Name}” stopped: {r}");
+            return r;
+        }
+        Log("INFO", $"Stub (API) listening on {options.Prefix}" + (string.IsNullOrWhiteSpace(n.Stub.SaveAs) ? "" : $"  (saved as {{var:{n.Stub.SaveAs.Trim()}}}, without the last /)"));
+        var task = Listen();
+        if (options.RequestCount > 0)
+        {
+            var result = await task;
+            ct.ThrowIfCancellationRequested();
+            return result.Ok;
+        }
+        mqListeners.Add((n, stop, task));       // same list as the MQ stub: ended by Stop / end of run
         return true;
     }
 

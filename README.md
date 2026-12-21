@@ -159,6 +159,28 @@ Add named connections next to the default one in `appsettings.json`, then name t
 - `TESTFLOW_DB_CONNECTION_<Name>` overrides one named connection (e.g. `TESTFLOW_DB_CONNECTION_Risk`).
 - Works in `DbQuery`, `DbCheckQuery` and the AS400 stub SELECT.
 
+## API mock stub (HTTP)
+Set a Stub service node's **File format** to `API mock (HTTP)`. The stub listens on a local address (default `http://localhost:8080/`) and answers
+HTTP calls from a **routes workbook** (sheet `Routes`, sample `Samples\ApiRoutes_Sample.xlsx`), in place of an API that is not built yet.
+Put it before the API test nodes; the address is saved as `{var:stubFile}` (the node's *Save as*, without the last `/`), so a test case can call
+`{var:stubFile}/api/accounts/1001`.
+
+| Column | Meaning |
+|---|---|
+| `Name` | shown in the log |
+| `Method` | GET / POST / PUT / DELETE / PATCH ...; blank or `*` = any |
+| `Path` | `/api/accounts/{id}` (`{id}` = one segment, read as `path.id`), `*` = anything, blank = any |
+| `Match` | optional, one condition per line, all must be true: `key=value`, `key~text` (contains), `key` (present). Keys: `path.id`, `query.q`, `header.Name`, `json.a.b[0].c`, `xml.Parent/Child`, `body`, `method` |
+| `Status` | HTTP status, default 200 |
+| `ContentType` | default from the body: JSON `{`/`[`, XML `<`, else text |
+| `Headers` | extra response headers, `Name: value` per line |
+| `Response` | body (JSON / XML / text) or a file name next to the workbook. Placeholders: `{req:path.id}` `{req:query.x}` `{req:header.X}` `{req:json.a.b}` `{req:xml.A/B}` `{req:body}` (`{req:json.a\|default}` = fallback), `{now:yyyy-MM-dd}`, `{guid}`, `{var:x}`. Values are escaped for JSON / XML bodies |
+| `DelaySeconds` | optional wait before answering (slow API) |
+
+The first matching row wins, so put specific rows first and a catch-all (`Path` `*`) last; a call with no matching row gets a 404 and a logged failure.
+**Calls to wait for**: 0 = answer in the background until the run ends or Stop; N = the node waits until N calls were answered (fails after *Fail if no call for* seconds).
+Each request / response can be saved to the node's output folder. A host other than `localhost` (e.g. `http://+:8080/`) needs administrator rights, or `netsh http add urlacl url=http://+:8080/ user=<you>`.
+
 ## MQ stub: reply to XML requests (local folder, no AS400 / ODBC)
 Set a Stub service node's **File format** to `MQ reply (AS400 data queue)` and pick a **queue folder** (default `Samples\MqLocal`).
 The stub stands in for the AS400 program: it watches the sub folder `request`; every file dropped there (the caller writes it, or you copy one in by hand,

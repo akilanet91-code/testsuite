@@ -35,6 +35,12 @@ public class StubConfig
     public bool ExplicitDecimalPoint { get; set; }        // false = implied decimal point: 9(18,3) is 18 digits with no '.' (AS400 style)
     public string SaveAs { get; set; } = "stubFile";      // saves the full path as {var:stubFile} for later nodes
     // MQ reply format (AS400 data queues, XML): see MqStubService
+    // API mock format (HTTP): see ApiMockService
+    public string ApiPrefix { get; set; } = "http://localhost:8080/";         // listen address; a host other than localhost needs administrator rights
+    public string ApiRoutesFile { get; set; } = @"Samples\ApiRoutes_Sample.xlsx";
+    public string ApiRoutesSheet { get; set; } = "Routes";
+    public int ApiRequestCount { get; set; } = 0;         // 0 = answer in the background until the run ends; N = node waits for N calls
+    public int ApiIdleSeconds { get; set; } = 60;
     public string MqFolder { get; set; } = @"Samples\MqLocal";             // queue folder: sub folders request (in) and reply (out)
     public string MqReplyFile { get; set; } = @"Samples\MqReplies_EAI.xlsx";
     public string MqReplySheet { get; set; } = "Replies";
@@ -45,7 +51,7 @@ public class StubConfig
 
 public static class StubFileService
 {
-    public static readonly string[] Formats = { "CSV", "Delimited", "FixedWidth", "Excel", MqStubService.Format, "AS400 (spec + DB)" };
+    public static readonly string[] Formats = { "CSV", "Delimited", "FixedWidth", "Excel", MqStubService.Format, ApiMockService.Format, "AS400 (spec + DB)" };
 
     static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
 
@@ -54,6 +60,7 @@ public static class StubFileService
     /// <summary>Generates the file and returns its full path. Throws InvalidOperationException with a readable message.</summary>
     public static async Task<string> RunAsync(StubConfig c, CancellationToken ct)
     {
+        if (c.Format == ApiMockService.Format) throw new InvalidOperationException("Stub: the API mock runs from the Flow window, it does not create a file");
         if (c.Format == MqStubService.Format) throw new InvalidOperationException("Stub: the MQ reply stub runs from the Flow window, it does not create a file");
         if (string.IsNullOrWhiteSpace(c.FileName)) throw new InvalidOperationException("Stub: file name is empty");
         if (c.Format.StartsWith("AS400")) return await As400StubWriter.RunAsync(c, ct);
