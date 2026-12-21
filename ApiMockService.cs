@@ -20,6 +20,8 @@ public sealed class ApiMockOptions
     public int IdleSeconds { get; init; } = 60;     // only when RequestCount > 0
     public int DelaySeconds { get; init; }
     public string LogFolder { get; init; } = "";    // blank = do not save messages
+    /// <summary>The last 500 calls received (not the built-in /__mock/calls). Lock it before use.</summary>
+    public List<Dictionary<string, object?>> Calls { get; } = new();
 }
 
 /// <summary>What the stub knows about one incoming HTTP call.</summary>
@@ -63,6 +65,42 @@ public static class ApiMockService
 
     static string Abs(string p) => string.IsNullOrWhiteSpace(p) || Path.IsPathRooted(p) ? p : Path.Combine(AppContext.BaseDirectory, p);
 
+    static readonly Regex PrefixRx = new(@"^(https?)://([^:/]+)(:\d+)?/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>The address this PC uses to reach the stub: localhost, also when it listens on all interfaces (+, *, 0.0.0.0).</summary>
+    public static string LocalUrl(string prefix)
+    {
+        var m = PrefixRx.Match(prefix);
+        if (!m.Success) return prefix.TrimEnd('/');
+        return IsAnyHost(m.Groups[2].Value) ? $"{m.Groups[1].Value}://localhost{m.Groups[3].Value}" : prefix.TrimEnd('/');
+    }
+
+    static bool IsAnyHost(string h) => h is "+" or "*" or "0.0.0.0";
+
+    /// <summary>Addresses another PC or service can use to call the stub (this PC's IPv4 addresses when it listens on all interfaces).</summary>
+    public static List<string> NetworkUrls(string prefix)
+    {
+        var m = PrefixRx.Match(prefix); var list = new List<string>();
+        if (!m.Success) return list;
+        string scheme = m.Groups[1].Value, host = m.Groups[2].Value, port = m.Groups[3].Value;
+        if (IsAnyHost(host))
+        {
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up || ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                        if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) list.Add($"{scheme}://{ua.Address}{port}");
+                }
+            }
+            catch (Exception) { }
+            list.Add($"{scheme}://{Environment.MachineName}{port}");
+        }
+        else if (!host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && host != "127.0.0.1") list.Add(prefix.TrimEnd('/'));
+        return list;
+    }
+
     // ---------- setup ----------
     /// <summary>Reads and checks the routes, then starts listening (so a busy port or missing right shows at once).</summary>
     public static (HttpListener listener, ApiMockOptions options) Open(StubConfig c)
@@ -88,7 +126,7 @@ public static class ApiMockService
         catch (Exception ex) when (ex is HttpListenerException or ArgumentException)
         {
             listener.Close();
-            throw new InvalidOperationException($"Stub (API): cannot listen on {prefix}: {ex.Message}. The port may be in use. A host other than localhost needs administrator rights (or: netsh http add urlacl url={prefix} user=<you>)");
+            throw new InvalidOperationException($"Stub (API): cannot listen on {prefix}: {ex.Message}. The port may be in use. A host other than localhost needs administrator rights (or run once as administrator: netsh http add urlacl url={prefix} user=%USERNAME%). For calls from another PC also open the firewall: netsh advfirewall firewall add rule name=\"TestFlow API mock\" dir=in action=allow protocol=TCP localport={PrefixRx.Match(prefix).Groups[3].Value.TrimStart(':')}");
         }
         return (listener, options);
     }
@@ -244,16 +282,24 @@ public static class ApiMockService
     {
         var req = ctx.Request; var res = ctx.Response;
         string label = $"{req.HttpMethod} {req.Url?.AbsolutePath}";
+        ApiRequest? r = null; bool admin = false;
         int status = 500; string body = "", ctype = "application/json"; var headers = new List<(string, string)>(); bool ok = false; string routeName = "";
         try
         {
             string text;
             using (var sr = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8)) text = await sr.ReadToEndAsync(ct);
-            var r = new ApiRequest { Method = req.HttpMethod, Path = Uri.UnescapeDataString(req.Url?.AbsolutePath ?? "/"), Body = text, Query = req.QueryString, Headers = req.Headers };
+            r = new ApiRequest { Method = req.HttpMethod, Path = Uri.UnescapeDataString(req.Url?.AbsolutePath ?? "/"), Body = text, Query = req.QueryString, Headers = req.Headers };
             Save(o, $"{run}_{no:000}_request.txt", $"{req.HttpMethod} {req.Url?.PathAndQuery}\r\n{string.Join("\r\n", req.Headers.AllKeys.Select(k => k + ": " + req.Headers[k]))}\r\n\r\n{text}");
 
-            var route = Find(o.Routes, r);
-            if (route == null)
+            admin = r.Path.TrimEnd('/').Equals("/__mock/calls", StringComparison.OrdinalIgnoreCase);
+            var route = admin ? null : Find(o.Routes, r);
+            if (admin)      // built-in: GET = the calls received so far (JSON), DELETE = forget them
+            {
+                routeName = "built-in /__mock/calls"; ok = true;
+                if (req.HttpMethod == "DELETE") { lock (o.Calls) o.Calls.Clear(); status = 204; body = ""; }
+                else { lock (o.Calls) body = JsonSerializer.Serialize(o.Calls); status = 200; }
+            }
+            else if (route == null)
             {
                 status = 404; body = JsonSerializer.Serialize(new { error = "no mock route matches", method = r.Method, path = r.Path });
                 log("FAIL", $"Stub (API): call {no} {label}: no route matches (add a route, or Path * as a catch-all)");
@@ -283,6 +329,17 @@ public static class ApiMockService
             res.ContentLength64 = noBody ? 0 : bytes.Length;
             if (!noBody) await res.OutputStream.WriteAsync(bytes);
             res.Close();
+            if (r != null && !admin)
+                lock (o.Calls)
+                {
+                    if (o.Calls.Count >= 500) o.Calls.RemoveAt(0);
+                    o.Calls.Add(new Dictionary<string, object?>
+                    {
+                        ["no"] = no, ["time"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.fff"), ["method"] = r.Method, ["path"] = r.Path,
+                        ["query"] = req.Url?.Query ?? "", ["headers"] = req.Headers.AllKeys.Where(k => k != null).ToDictionary(k => k!, k => req.Headers[k]),
+                        ["body"] = r.Body, ["json"] = r.Json?.RootElement.Clone(), ["route"] = routeName, ["status"] = status
+                    });
+                }
             if (ok) { Save(o, $"{run}_{no:000}_response.txt", $"{status}\r\n\r\n{body}"); log("PASS", $"Stub (API): call {no} {label} answered {status} with “{routeName}”"); }
         }
         catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
